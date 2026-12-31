@@ -1,0 +1,35 @@
+{
+  "manifestVersion": 2,
+  "id": "group-chat",
+  "name": "三人群聊",
+  "version": "0.12.3",
+  "description": "三個人的群聊窗：你打一句（或講一句，經即時語音轉錄邊講邊見字），送進兩個 agent 各自的本窗，兩邊的回覆回到同一個訊息流。要自己改 ROOM 的 sessionId。",
+  "entry": "index.js",
+  "icon": "assets/icon.svg",
+  "minAppVersion": "1.6.74-beta",
+  "capabilities": [
+    "app/sessions.manage",
+    "app/session.start-turn",
+    "app/sessions.read",
+    "app/ui.microphone",
+    "app/process.spawn",
+    "app/tools.expose-to-model"
+  ],
+  "contributes": {
+    "cards": [
+      {
+        "id": "room",
+        "title": "房",
+        "description": "三個人的群聊：上面是訊息流，下面是輸入框（可以打字，也可以按 🎤 講）。",
+        "route": "/index.html",
+        "face": {
+          "image": "assets/cover.svg"
+        },
+        "detachedDefaultSize": {
+          "width": 420,
+          "height": 640
+        }
+      }
+    ]
+  }
+}

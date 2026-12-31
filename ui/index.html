@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>房</title>
+  <link rel="stylesheet" href="./assets/room.css">
+</head>
+<body>
+  <main class="room">
+    <header class="room-head">
+      <span class="room-title">房</span>
+      <span class="head-right">
+        <button id="sound-toggle" type="button" class="sound-toggle" aria-pressed="true" title="新訊息提示音">🔔</button>
+        <span id="conn" class="conn" data-state="connecting"><i class="conn-dot" aria-hidden="true"></i><span id="conn-text">連線中</span></span>
+      </span>
+    </header>
+    <p id="notice" class="notice" role="status" hidden></p>
+    <section id="flow" class="flow" aria-live="polite" aria-label="訊息流"></section>
+    <footer class="composer">
+      <p id="waiting" class="waiting" role="status" hidden></p>
+      <div id="mention" class="mention" role="listbox" aria-label="選擇對象" hidden></div>
+      <div class="composer-row">
+        <button id="mic" type="button" aria-label="錄音" aria-pressed="false" title="按一下開始錄音，再按一下停止">🎤</button>
+        <textarea id="input" rows="1" placeholder="打字…（或按 🎤 說話）" aria-label="輸入訊息"></textarea>
+        <button id="send" type="button">送出</button>
+      </div>
+      <p id="voice" class="voice" role="status" hidden></p>
+      <p id="hint" class="hint" role="alert" hidden></p>
+    </footer>
+  </main>
+  <script>
+    window.addEventListener("error", function () {
+      var el = document.getElementById("notice");
+      if (el) { el.textContent = "App 頁面載入失敗：檢查 ui/assets 的檔案。"; el.hidden = false; }
+    }, true);
+  </script>
+  <script type="module" src="./assets/room.js"></script>
+</body>
+</html>

@@ -1,5 +1,9 @@
 # 三人群聊 · Hana 多 agent 房
 
+> ⚠️ **安裝前第一件事：改 `index.js` 的 `ROOM` 兩個 `sessionId`**（現時是 placeholder `.sess_AGENT_A_…`／`.sess_AGENT_B_…`）。不改，它不會連到你的 agent。
+
+
+
 一個 Hana App：**一個房，幾條聲音，同一條訊息流。**
 
 你打一句（或按 🎤 講一句，即時語音轉錄），訊息會送進各自 agent 的本窗（session），

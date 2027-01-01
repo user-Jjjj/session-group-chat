@@ -1,14 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="256" height="256">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#f9c887"/>
-      <stop offset="1" stop-color="#e2823d"/>
-    </linearGradient>
-  </defs>
-  <rect width="128" height="128" rx="28" fill="url(#bg)"/>
-  <rect x="20" y="30" width="88" height="52" rx="16" fill="#fff6e9"/>
-  <path d="M40 80 L38 98 L58 82 Z" fill="#fff6e9"/>
-  <circle cx="42" cy="56" r="9" fill="#e2823d"/>
-  <circle cx="64" cy="56" r="9" fill="#f2a65a"/>
-  <circle cx="86" cy="56" r="9" fill="#c96a2b"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="多聲房 v4_orange_A 原橙 純圓 Venn">
+<title>多聲房 v4_orange_A 原橙 純圓 Venn</title>
+<rect width="512" height="512" rx="116" fill="#FBEBDC"/>
+<circle cx="256" cy="205.75" r="134" fill="#F2A66A"/>
+<circle cx="197.98" cy="306.25" r="134" fill="#E2823D"/>
+<circle cx="314.02" cy="306.25" r="134" fill="#C4621F"/>
+<path d="M180.41 316.39A134 134 0 0 0 331.59 316.39A134 134 0 0 0 256 185.46A134 134 0 0 0 180.41 316.39Z" fill="#FBEBDC"/>
+<circle cx="215.8" cy="272.75" r="12.06" fill="#C4621F"/><circle cx="256" cy="272.75" r="12.06" fill="#C4621F"/><circle cx="296.2" cy="272.75" r="12.06" fill="#C4621F"/>
 </svg>

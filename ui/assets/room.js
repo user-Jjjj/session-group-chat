@@ -310,7 +310,13 @@ function applyDiag(diag) {
 async function pollLive() {
   const data = await api(`live?after=${liveCursor}`);
   if (data.ok !== true) throw new Error(data.error || "回覆格式不對");
-  if (Array.isArray(data.members)) members = data.members;
+  if (Array.isArray(data.members)) {
+    const next = data.members;
+    const changed = next.length !== members.length
+      || next.some((m, i) => !members[i] || m.alias !== members[i].alias || m.name !== members[i].name || m.slot !== members[i].slot);
+    members = next;
+    if (changed) render();
+  }
   if (typeof data.room === "string") setRoomName(data.room);
   if (data.user && typeof data.user === "object" && typeof data.user.name === "string" && data.user.name) {
     user = { alias: typeof data.user.alias === "string" && data.user.alias ? data.user.alias : user.alias, name: data.user.name };

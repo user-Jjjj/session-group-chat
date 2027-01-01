@@ -1,5 +1,9 @@
 # 變更紀錄
 
+## 0.13.3 — 卡片標題改為「多聲房」
+
+- `manifest.json`：`contributes.cards[0].title` 由「房」改為「**多聲房**」（同 app 的 name）；版本 0.13.2 → 0.13.3。其他不動（房頂顯示的名字仍由設定的「房名」決定，留空＝「房」）。
+
 ## 0.13.2 — 房名可由設定改
 
 - `manifest.json`：`contributes.settings.schema` 最前面加一格 `roomName`（global string，title「房名」，預設 `""`，描述「房頂顯示的名字；留空就是『房』」）。

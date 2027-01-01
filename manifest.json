@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "session-group-chat",
   "name": "多聲房",
-  "version": "0.13.2",
+  "version": "0.13.3",
   "description": "一個房，2–4 個 agent，同一條訊息流：你打字或講話（即時語音轉錄），訊息送進各個 agent 自己的 session，回覆回到同一個房。到「設定 → 多聲房」填每個成員的 session id。",
   "entry": "index.js",
   "icon": "assets/icon.svg",
@@ -105,7 +105,7 @@
     "cards": [
       {
         "id": "room",
-        "title": "房",
+        "title": "多聲房",
         "description": "一個房的訊息流：上面是你和 2–4 個 agent 的訊息，下面是輸入框（可以打字，也可以按 🎤 講）。",
         "route": "/index.html",
         "face": {

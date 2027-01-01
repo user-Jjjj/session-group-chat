@@ -37,7 +37,8 @@ const MEMBER_UNSET_NAME = "未設定";
 const MEMBER_NAME_MAX = 40;
 const MENTION_ALL = "all"; // @所有人
 const MENTION_ALL_WORDS = ["所有人", "全員", "everyone", "all"];
-const MENTION_USER_WORDS = ["使用者", "ruoyu"];
+const USER_DEFAULT_NAME = "使用者";
+const USER_ALIAS_WORD = "ruoyu";
 
 const LIVE_LIMIT = 500;
 const LOG_KEY = "room.log.v1"; // 房間自己的訊息記錄（sdk.storage.global，跨 reload）
@@ -81,7 +82,7 @@ function mentionEntries(members) {
   const entries = members
     .filter((member) => member.configured)
     .map((member) => ({ alias: member.alias, words: [member.name, member.alias].filter(Boolean) }));
-  entries.push({ alias: USER.alias, words: MENTION_USER_WORDS });
+  entries.push({ alias: USER.alias, words: [USER.name, USER_ALIAS_WORD].filter(Boolean) });
   entries.push({ alias: MENTION_ALL, words: MENTION_ALL_WORDS });
   return entries;
 }
@@ -387,6 +388,8 @@ export default defineApp(async (sdk) => {
       note = `讀取 app 設定失敗：${errorText(error)}`;
     }
     state.roomName = roomNameFromConfig(all);
+    const userName = cleanString(all.userName).slice(0, MEMBER_NAME_MAX);
+    USER.name = userName || USER_DEFAULT_NAME;
     const used = new Set();
     const members = [];
     for (let index = 1; index <= MEMBER_SLOTS; index += 1) {

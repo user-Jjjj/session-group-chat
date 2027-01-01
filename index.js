@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-export const name = "group-chat";
+export const name = "session-group-chat";
 
 const execFileAsync = promisify(execFile);
 
@@ -22,16 +22,20 @@ process.once("exit", () => {
 });
 
 /**
- * 房裡的三個人。兩個 sessionId 由 spec v0.1 定死：
- *   sapling = sess_AGENT_A_xxxxxxxxxxxxxxxxxxxx
- *   Agent B      = sess_AGENT_B_xxxxxxxxxxxxxxxxxxxx
+ * 多聲房（0.13.0）：成員不再寫死 —— 由 app 設定（contributes.settings → sdk.config）讀。
+ * 使用者在「設定 → 多聲房」填 2–4 格 member，每格：sessionId（要填才有作用）、
+ * 顯示名（可留空 → 用 session 標題）、可選 alias。完全冇設定時，房照開，
+ * 顯示兩格「未設定」。
  * 使用者是打字的那個，沒有 session。
  */
-const ROOM = [
-  { alias: "sapling", name: "sapling", sessionId: "sess_AGENT_A_xxxxxxxxxxxxxxxxxxxx" },
-  { alias: "shi", name: "Agent B", sessionId: "sess_AGENT_B_xxxxxxxxxxxxxxxxxxxx" },
-];
 const USER = { alias: "ruoyu", name: "使用者" };
+const MEMBER_SLOTS = 4; // 設定裡最多 4 格 member
+const MEMBER_UNSET_SLOTS = 2; // 完全冇設定時，房裡顯示兩格「未設定」
+const MEMBER_UNSET_NAME = "未設定";
+const MEMBER_NAME_MAX = 40;
+const MENTION_ALL = "all"; // @所有人
+const MENTION_ALL_WORDS = ["所有人", "全員", "everyone", "all"];
+const MENTION_USER_WORDS = ["使用者", "ruoyu"];
 
 const LIVE_LIMIT = 500;
 const LOG_KEY = "room.log.v1"; // 房間自己的訊息記錄（sdk.storage.global，跨 reload）
@@ -56,28 +60,36 @@ const STT_TIMEOUT_MS = 75_000; // 腳本內部 deadline 60 秒
 const STT_MAX_BASE64_CHARS = 12 * 1024 * 1024; // base64 上限（≈ 9 MB 音檔）
 const ROOM_SAY_MAX_CHARS = 4000;
 // 由房送出嘅訊息，在 session 內文前面加這個標記（一行開頭）：
-// 咁 sapling／Agent B 同使用者在本窗看到時，就分得出「呢句係房送來」定「本窗她自己打」。
+// 咁房裡各 member 同使用者在本窗看到時，就分得出「呢句係房送來」定「本窗她自己打」。
 // 房內顯示（pushLive / state.log）用原文，唔含標記；
 // pending.text 用加咗標記嘅字（因為 user message_end 嘅文字會係加咗前綴的）。
 const ROOM_SEND_PREFIX = "【房】";
-// @ 提及（0.10.0；0.11.0：@ 唔再 restrict 送件）：
-//   @Agent A（sapling）／@Agent B（shi）→ 兩邊都送（to 欄照記 → bubble 顯示「（對…說）」）；照樣順序送；
-//   @使用者（ruoyu）而冇 @ AI → 純文字標記，只上房唔送 session；
-//   冇 @ → 兩邊送。
-// 標籤（Agent A／使用者／Agent B）用於 popup 與房間 badge；alias 用於 to 陣列。
-const MENTIONS = [
-  { alias: "sapling", label: "Agent A", words: ["Agent A", "小s", "sapling"] },
-  { alias: "shi", label: "Agent B", words: ["Agent B", "shi"] },
-  { alias: "ruoyu", label: "使用者", words: ["使用者", "ruoyu"] },
-];
-const MENTION_LABEL = { sapling: "Agent A", shi: "Agent B", ruoyu: "使用者" };
+// @ 提及（0.13.0：由設定的顯示名生成）：
+//   @某位 member 的顯示名／alias → 只送給那位（to 欄照記 → bubble 顯示「（對…說）」）；
+//   @所有人 → 全部 member 都送；
+//   @使用者 而冇 @ member → 純文字標記，只上房唔送 session；
+//   冇 @ → 全部 member 送。
+// 詞由設定現砌：顯示名（或 alias）＋ 使用者 ＋ 所有人。
+function escapeRegExp(text) {
+  return String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 
-/** 由文字抽 @ 提及（回 alias 陣列，順序：sapling、shi、ruoyu）。只認 @ 後面直接跟的詞。 */
-function parseMentions(text) {
+/** 現時 member 名單 → @ 詞表（{ alias, words }）。未設定的格唔算。 */
+function mentionEntries(members) {
+  const entries = members
+    .filter((member) => member.configured)
+    .map((member) => ({ alias: member.alias, words: [member.name, member.alias].filter(Boolean) }));
+  entries.push({ alias: USER.alias, words: MENTION_USER_WORDS });
+  entries.push({ alias: MENTION_ALL, words: MENTION_ALL_WORDS });
+  return entries;
+}
+
+/** 由文字抽 @ 提及（回 alias 陣列，順序跟 members、之後使用者、最後所有人）。只認 @ 後面直接跟的詞。 */
+function parseMentions(text, members) {
   const found = [];
-  for (const { alias, words } of MENTIONS) {
+  for (const { alias, words } of mentionEntries(members)) {
     for (const word of words) {
-      const re = new RegExp(`@${word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9_])`);
+      const re = new RegExp(`@${escapeRegExp(word)}(?![A-Za-z0-9_])`);
       if (re.test(text)) {
         found.push(alias);
         break;
@@ -87,10 +99,17 @@ function parseMentions(text) {
   return found;
 }
 
+/** round-robin：offset 之後開始的陣列（第 1 輪 member0 先、第 2 輪 member1 先…）。 */
+function rotateList(list, offset) {
+  if (!list.length) return [];
+  const n = ((offset % list.length) + list.length) % list.length;
+  return [...list.slice(n), ...list.slice(0, n)];
+}
+
 // 提示音（0.10.0）：macOS 系統聲 → afconvert 轉 WAV（Chromium 不支援 AIFF）→ base64 吐給頁面。
 // 0.10.2：使用者揀咗 Morse 第一（其餘只做 fallback）。
 const SOUND_CANDIDATES = ["Morse", "Glass", "Tink", "Ping"];
-// 轉述（0.9.0）：一邊嘅房回覆 → 用 sessions.send 轉去另一邊嘅 session，係「真訊息」：對方可以回一兩句。
+// 轉述（0.9.0）：一位 member 嘅房回覆 → 用 sessions.send 轉去其餘各位嘅 session，係「真訊息」：對方可以回一兩句。
 // 文字前綴；每邊每輪（使用者一發話起計）最多轉述 MAX_FORWARDS_PER_SIDE 次；收到轉述會開 pending（所以佢嘅回覆也上房、也可再轉述）。
 const FORWARD_PREFIX = "【房·轉述】";
 const MAX_FORWARDS_PER_SIDE = 2;
@@ -98,8 +117,9 @@ const ROUND_TTL_MS = 10 * 60_000; // 一輪（使用者發話起）幾耐内仲�
 // 保險：真 host 唔一定送 agent_end（或遲到）；最後一條 assistant message 唔係 toolUse →
 // 若 IDLE_FLUSH_MS 內再冇任何事件，就當 run 完，收 pending ＋ flush fallback。
 const IDLE_FLUSH_MS = 4000;
-// 順序送（0.11.0）：兩個 session 唔好同時答同一件事 —— 先送第一棒（奇數輪 sapling、偶數輪 shi），
-// 過咗 SECOND_SEND_DELAY_MS 之後送第二棒：原句＋房間補充（第一位已回？摘錄佢最後一句；未回講明）。
+// 順序送（0.11.0；0.13.0 改成 round-robin）：成員唔好同時答同一件事 —— 先送第一棒
+// （第 1 輪 member0、第 2 輪 member1…），過咗 SECOND_SEND_DELAY_MS 之後送其餘各位：
+// 原句＋房間補充（第一位已回？摘錄佢最後一句；未回講明）。
 // 環境變數 GROUP_CHAT_SECOND_DELAY_MS（ms）可調；0 = 舊行為（即時兩邊送、唔加補充；本機測試用）。
 const SECOND_SEND_DELAY_MS = 15_000;
 const SECOND_EXCERPT_MAX = 160;
@@ -268,27 +288,196 @@ export default defineApp(async (sdk) => {
     seq: 0,
     live: [], // 由 App 這次啟動之後的事件＋本窗送出的訊息（seq 遞增）
     log: [], // 房間自己的訊息記錄（跨 reload；時間升序）
-    waiting: { sapling: false, shi: false }, // 已送出但未見到回應群聊嘅回覆
+    // 0.13.0：member 由設定讀（見 ensureMembers）。以下各張 map 都由 member alias 動態擴：
+    members: [], // { alias, name, sessionId, configured, slot }
+    memberKey: "", // member 名單的指紋（變了才重建 map／重解 sessionPath）
+    waiting: {}, // 已送出但未見到回應群聊嘅回覆
     // 隱私閘（0.9.0 改成 pending 隊列）：
     // pendingQueue[alias] = 我哋送去（/send 或 轉述）但仲未見到對應 user message_end 嘅訊息（FIFO，{ text, since }）；
     // 同文嘅 user message_end 一到 → 係隊列裡抽出來 → pending[alias] = { text, since, shownMarked, fallback }（opened）
     // pending 一直有效直至 agent_end 收尾；冇 pending 嘅 assistant message_end（私聊）一律唔上群。
-    pending: { sapling: null, shi: null },
-    pendingQueue: { sapling: [], shi: [] },
-    idleTimers: { sapling: null, shi: null }, // 保險 finalize timer（見 IDLE_FLUSH_MS）
-    roundSeq: 0, // 順序送（0.11.0）：奇數輪 → sapling 先、偶數輪 → shi 先
-    delayed: null, // 順序送第二棒：{ timer, alias, name, at, firstAlias, original, since, seqAt }
+    pending: {},
+    pendingQueue: {},
+    idleTimers: {}, // 保險 finalize timer（見 IDLE_FLUSH_MS）
+    roundSeq: 0, // 順序送（0.11.0）：round-robin —— 第 1 輪 member0 先、第 2 輪 member1 先…
+    delayed: null, // 順序送其餘各位：{ timer, aliases, names, at, firstAlias, original, since, seqAt }
     paths: new Map(), // sessionPath -> alias
     pathOf: new Map(), // alias -> sessionPath
-    diag: { resolved: {}, subscribe: "pending", lastError: null, history: null, storage: "pending", forward: null, delayed: null, lastEvent: null, agentEnds: 0, messageEnds: 0, turnEnds: 0, idleFlushes: 0, liveStt: null },
+    diag: { resolved: {}, setup: null, subscribe: "pending", lastError: null, history: null, storage: "pending", forward: null, delayed: null, lastEvent: null, agentEnds: 0, messageEnds: 0, turnEnds: 0, idleFlushes: 0, liveStt: null },
     // session:history 讀返嚟的「更舊歷史」（只有 proven recent 才採用）。
     hostHistory: { items: [], fetchedAt: 0, inflight: null, error: null, verdict: null, retryAfter: 0 },
     // 轉述（0.9.0）：round = { since }；forwardCount[alias] = 呢輪呢邊已轉述幾多次（/send accepted 時歸零）
     round: null,
-    forwardCount: { sapling: 0, shi: 0 },
+    forwardCount: {},
   };
   let lastPathRefresh = 0;
   let logPersistTimer = null;
+
+  // ---- 成員（由 app 設定讀；sdk.config 要 app 載入完成之後才讀得到，所以全部 lazy）----
+
+  const MEMBER_REFRESH_MS = 3000; // /live 輪詢時最多每 3 秒重讀一次設定（改設定唔使 reload）
+  let membersLoaded = false;
+  let membersLoading = null;
+  let membersLoadedAt = 0;
+
+  function cleanString(value) {
+    return typeof value === "string" ? value.trim() : "";
+  }
+
+  function slotField(index, field) {
+    return `member${index}${field}`;
+  }
+
+  /** alias：用家填的（淨字母數字 _ -）；空／撞名／撞保留字 → member<格號>。 */
+  function aliasForMember(index, raw, used) {
+    let base = cleanString(raw).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 24);
+    if (!base || base === USER.alias || base === MENTION_ALL) base = `member${index}`;
+    let alias = base;
+    let n = 1;
+    while (used.has(alias)) {
+      n += 1;
+      alias = `${base}${n}`;
+    }
+    used.add(alias);
+    return alias;
+  }
+
+  /** 未填顯示名 → 用 session 標題（sdk.sessions.list）；再冇（讀不到／冇標題）→ alias。 */
+  async function fillAutoNames(members) {
+    const need = members.filter((member) => !member.name);
+    if (!need.length) return;
+    const titles = new Map();
+    try {
+      const reply = await sdk.sessions.list({ scope: "all", lifecycle: "active" });
+      for (const row of reply?.sessions || []) {
+        if (!row?.sessionId || titles.has(row.sessionId)) continue;
+        titles.set(row.sessionId, cleanString(row.title) || cleanString(row.firstMessage));
+      }
+    } catch (error) {
+      state.diag.lastError = `讀取 session 標題失敗：${errorText(error)}`;
+    }
+    for (const member of need) {
+      const title = (titles.get(member.sessionId) || "").slice(0, MEMBER_NAME_MAX);
+      member.name = title || member.alias;
+    }
+  }
+
+  /** 讀設定 → 砌 member 名單。完全冇設定 → 兩格「未設定」（唔送出，只在房裡顯示）。 */
+  async function buildMembers() {
+    let all = {};
+    let note = null;
+    try {
+      all = (await sdk.config.getAll()) || {};
+    } catch (error) {
+      note = `讀取 app 設定失敗：${errorText(error)}`;
+    }
+    const used = new Set();
+    const members = [];
+    for (let index = 1; index <= MEMBER_SLOTS; index += 1) {
+      const sessionId = cleanString(all[slotField(index, "SessionId")]);
+      if (!sessionId) continue;
+      members.push({
+        alias: aliasForMember(index, all[slotField(index, "Alias")], used),
+        name: cleanString(all[slotField(index, "Name")]).slice(0, MEMBER_NAME_MAX),
+        sessionId,
+        configured: true,
+        slot: index,
+      });
+    }
+    if (members.length) {
+      await fillAutoNames(members);
+    } else {
+      for (let index = 1; index <= MEMBER_UNSET_SLOTS; index += 1) {
+        members.push({ alias: `member${index}`, name: MEMBER_UNSET_NAME, sessionId: "", configured: false, slot: index });
+      }
+    }
+    return { members, note };
+  }
+
+  /** member 名單套進 state：為新 alias 開格（waiting／pending／queue／timer／forwardCount），清掉唔在名單的。 */
+  function applyMembers(members) {
+    state.members = members;
+    const keep = new Set(members.filter((member) => member.configured).map((member) => member.alias));
+    const sync = (map, create) => {
+      for (const alias of keep) {
+        if (!(alias in map)) map[alias] = create();
+      }
+      for (const key of Object.keys(map)) {
+        if (keep.has(key)) continue;
+        if (map === state.idleTimers && map[key]) clearTimeout(map[key]);
+        delete map[key];
+      }
+    };
+    sync(state.waiting, () => false);
+    sync(state.pending, () => null);
+    sync(state.pendingQueue, () => []);
+    sync(state.idleTimers, () => null);
+    sync(state.forwardCount, () => 0);
+    sync(state.diag.resolved, () => undefined);
+    for (const key of [...state.pathOf.keys()]) {
+      if (!keep.has(key)) state.pathOf.delete(key);
+    }
+    for (const [sessionPath, alias] of [...state.paths.entries()]) {
+      if (!keep.has(alias)) state.paths.delete(sessionPath);
+    }
+  }
+
+  function setupNote(members) {
+    if (members.some((member) => member.configured)) return null;
+    return "還沒設定 member：去 Hana「設定 → 多聲房」填成員 1／2 的 session id（房的右上角 ⚙ 有 session id 清單）";
+  }
+
+  /** 讀（或重讀）設定 → member 名單。改设定最多 MEMBER_REFRESH_MS 後自動生效。 */
+  async function ensureMembers({ force = false } = {}) {
+    if (membersLoading) return membersLoading;
+    if (!force && membersLoaded && Date.now() - membersLoadedAt < MEMBER_REFRESH_MS) return state.members;
+    const task = (async () => {
+      const { members, note } = await buildMembers();
+      const key = members.map((member) => `${member.alias}|${member.sessionId}|${member.name}|${member.configured ? 1 : 0}`).join(";");
+      const changed = key !== state.memberKey;
+      if (changed) {
+        state.memberKey = key;
+        applyMembers(members);
+      }
+      state.diag.setup = note || setupNote(members);
+      membersLoaded = true;
+      membersLoadedAt = Date.now();
+      if (changed) await resolvePaths();
+      return state.members;
+    })();
+    membersLoading = task;
+    try {
+      return await task;
+    } finally {
+      if (membersLoading === task) membersLoading = null;
+    }
+  }
+
+  function configuredMembers() {
+    return state.members.filter((member) => member.configured);
+  }
+
+  /** alias 或顯示名 → member（room_say／room_at 的 who 參數）。 */
+  function memberByAliasOrName(raw) {
+    const text = cleanString(raw);
+    if (!text) return null;
+    const lower = text.toLowerCase();
+    const list = configuredMembers();
+    return (
+      list.find((member) => member.alias === text) ||
+      list.find((member) => member.alias.toLowerCase() === lower) ||
+      list.find((member) => member.name.toLowerCase() === lower) ||
+      null
+    );
+  }
+
+  /** to 欄／popup 用的顯示標籤。 */
+  function mentionLabel(alias) {
+    if (alias === USER.alias) return USER.name;
+    if (alias === MENTION_ALL) return "所有人";
+    const member = state.members.find((item) => item.alias === alias);
+    return member ? member.name : alias;
+  }
 
   // ---- 房間記錄（sdk.storage.global） ----
 
@@ -389,11 +578,12 @@ export default defineApp(async (sdk) => {
   }
 
   /**
-   * 用 session:get 解出兩個 session 現在的 sessionPath。
+   * 用 session:get 解出每個 member 現在的 sessionPath（未設定的格跳過）。
    * bus 事件的第二個參數是同一個 locator，用它對回人名。
    */
   async function resolvePaths() {
-    for (const member of ROOM) {
+    for (const member of state.members) {
+      if (!member.configured) continue;
       try {
         const reply = await sdk.sessions.get({ sessionId: member.sessionId, scope: "all" });
         const path = reply?.session?.path;
@@ -429,15 +619,15 @@ export default defineApp(async (sdk) => {
 
       const alias = state.paths.get(sessionPath);
       if (!alias) {
-        // 路徑未對上（例如 session 換了 locator）：節流重解一次，之後的事件才對得回人名
+        // 路徑未對上（例如 session 換了 locator、或者設定剛填）：節流重讀設定＋重解一次
         if (Date.now() - lastPathRefresh > PATH_REFRESH_COOLDOWN_MS) {
           lastPathRefresh = Date.now();
-          void resolvePaths();
+          void ensureMembers({ force: true });
         }
         return;
       }
-      const member = ROOM.find((item) => item.alias === alias);
-      if (!member) return;
+      const member = state.members.find((item) => item.alias === alias);
+      if (!member || !member.configured) return;
 
       if (event?.type === "message_end") {
         const message = event.message;
@@ -631,31 +821,39 @@ export default defineApp(async (sdk) => {
     return `${ROOM_SEND_PREFIX}${original}\n\n${note}`;
   }
 
-  /** 送第二棒（timer 到，或者新 /send 嚟到時即刻 flush）。只會做一次。 */
+  /** 其餘各位（第一棒以外）的延遲送：timer 到，或者新 /send 嚟到時即刻 flush。只會做一次。 */
   async function runDelayedSend(reason = "timer") {
     const d = state.delayed;
     if (!d) return null;
     state.delayed = null;
     clearTimeout(d.timer);
-    const first = ROOM.find((member) => member.alias === d.firstAlias);
-    const second = ROOM.find((member) => member.alias === d.alias);
-    if (!first || !second) return null;
+    const first = state.members.find((member) => member.alias === d.firstAlias);
+    const rest = (d.aliases || [])
+      .map((alias) => state.members.find((member) => member.alias === alias))
+      .filter((member) => member && member.configured);
+    if (!first || !rest.length) return null;
     const text = delayedOutboundText(d.original, first, d.seqAt);
-    const result = await deliverToMember(second, text, Date.now());
-    state.diag.delayed = `第二棒 ${second.name}（${reason}，accepted=${result.accepted === true}）`;
-    await sdk.logger.info(`second send -> ${second.alias} (${reason}) accepted=${result.accepted === true}`);
-    return result;
+    let last = null;
+    const accepted = [];
+    for (const member of rest) {
+      last = await deliverToMember(member, text, Date.now());
+      accepted.push(`${member.name}=${last.accepted === true}`);
+    }
+    state.diag.delayed = `接力 ${rest.map((member) => member.name).join("、")}（${reason}，${accepted.join("，")}）`;
+    await sdk.logger.info(`delayed send -> ${rest.map((member) => member.alias).join(",")} (${reason}) ${accepted.join(",")}`);
+    return last;
   }
 
   /**
-   * 轉述（0.9.0）：alias A 喺房講咗一句 → 用 sessions.send 轉去另一邊 B 嘅 session。
+   * 轉述（0.9.0）；0.13.0：轉去房裡其餘各位（唔再只有「另一邊」）。
+   * 一位 member 喺房講咗一句 → 用 sessions.send 轉去其他 member 嘅 session。
    * 係「真訊息」：文字寫明來自房、唔係使用者講、可以回一兩句（唔想回就唔回）；不加字數上限。
-   * - 順序送（0.11.1）：state.delayed 仲 pending（第二棒未送出）期間唔轉述 —— 第一棒回覆唔會即刻轉去另一邊
-   *   （第二棒送嗰陣會連「第一位已回覆」補充），第二棒送出後恢復正常。
-   * - 防 ping-pong：每邊每輪（使用者一發話起）最多 MAX_FORWARDS_PER_SIDE 次；
+   * - 順序送（0.11.1）：state.delayed 仲 pending（接力未送出）期間唔轉述 —— 第一棒回覆唔會即刻轉去其他 member
+   *   （接力送嗰陣會連「第一位已回覆」補充），接力送出後恢復正常。
+   * - 防 ping-pong：每位每輪（使用者一發話起）最多 MAX_FORWARDS_PER_SIDE 次；
    *   文字已係【房·轉述】／【房】前綴就不轉；過咗 ROUND_TTL_MS 唔轉。
    * - 轉述唔上房（唔 pushLive／唔 recordLog）。
-   * - 會排隊 pendingQueue[B]（{ text: 轉述全文 }）：唔碰／唔覆蓋 B 仍然 pending 嘅 /send（FIFO，B 嘅 user message_end 到才開閘）。
+   * - 會排隊 pendingQueue[other]（{ text: 轉述全文 }）：唔碰／唔覆蓋 other 仍然 pending 嘅 /send（FIFO，other 嘅 user message_end 到才開閘）。
    */
   async function forwardToOtherSide(fromAlias, text) {
     try {
@@ -663,35 +861,39 @@ export default defineApp(async (sdk) => {
       if (!hasVisible(clean)) return;
       if (clean.startsWith(FORWARD_PREFIX)) return; // 轉述唔再轉述
       if (clean.startsWith(ROOM_SEND_PREFIX)) return;
-      if (state.delayed) return; // 0.11.1：第二棒（30 秒後嗰句）仲等緊送 → 唔轉述（第二棒已有「第一位已回覆」補充，免得同一句嚟兩次）
+      if (state.delayed) return; // 0.11.1：接力（30 秒後那幾句）仲等緊送 → 唔轉述（接力已有「第一位已回覆」補充，免得同一句嚟兩次）
       const round = state.round;
       if (!round) return;
       if (Date.now() - round.since > ROUND_TTL_MS) return; // 呢輪過咗
-      if (state.forwardCount[fromAlias] >= MAX_FORWARDS_PER_SIDE) return; // 呢邊呢輪轉述次數用完（回覆仍上房）
-      const from = ROOM.find((item) => item.alias === fromAlias);
-      const other = ROOM.find((item) => item.alias !== fromAlias);
-      if (!from || !other) return;
-      state.forwardCount[fromAlias] += 1;
+      if ((state.forwardCount[fromAlias] || 0) >= MAX_FORWARDS_PER_SIDE) return; // 呢邊呢輪轉述次數用完（回覆仍上房）
+      const from = state.members.find((item) => item.alias === fromAlias);
+      const others = state.members.filter((item) => item.configured && item.alias !== fromAlias);
+      if (!from || !others.length) return;
+      state.forwardCount[fromAlias] = (state.forwardCount[fromAlias] || 0) + 1;
       const forwarded = `${FORWARD_PREFIX}${from.name} 在群聊房說：\n${clean}\n\n（這是房間自動轉述的，不是使用者說的。可以回一兩句；不想回就不用回。）`;
-      pruneQueue(other.alias);
-      const entry = { text: forwarded, since: Date.now() };
-      state.pendingQueue[other.alias].push(entry);
-      try {
-        const reply = await sdk.sessions.send({
-          sessionId: other.sessionId,
-          scope: "all",
-          text: forwarded,
-          deliverAs: "followUp",
-        });
-        state.diag.forward = `已轉述 ${from.name}→${other.name}（${state.forwardCount[fromAlias]}/${MAX_FORWARDS_PER_SIDE}，accepted=${reply?.accepted === true}）`;
-        await sdk.logger.info(`forwarded room reply ${from.alias} -> ${other.alias}`);
-      } catch (error) {
-        const i = state.pendingQueue[other.alias].indexOf(entry);
-        if (i >= 0) state.pendingQueue[other.alias].splice(i, 1);
-        state.forwardCount[fromAlias] -= 1;
-        state.diag.forward = `轉述失敗 ${from.name}→${other.name}：${errorText(error)}`;
-        await sdk.logger.warn(`forward failed ${from.alias} -> ${other.alias}: ${errorText(error)}`);
+      let sent = 0;
+      for (const other of others) {
+        pruneQueue(other.alias);
+        const entry = { text: forwarded, since: Date.now() };
+        state.pendingQueue[other.alias].push(entry);
+        try {
+          const reply = await sdk.sessions.send({
+            sessionId: other.sessionId,
+            scope: "all",
+            text: forwarded,
+            deliverAs: "followUp",
+          });
+          sent += 1;
+          state.diag.forward = `已轉述 ${from.name}→${other.name}（${state.forwardCount[fromAlias]}/${MAX_FORWARDS_PER_SIDE}，accepted=${reply?.accepted === true}）`;
+          await sdk.logger.info(`forwarded room reply ${from.alias} -> ${other.alias}`);
+        } catch (error) {
+          const i = state.pendingQueue[other.alias].indexOf(entry);
+          if (i >= 0) state.pendingQueue[other.alias].splice(i, 1);
+          state.diag.forward = `轉述失敗 ${from.name}→${other.name}：${errorText(error)}`;
+          await sdk.logger.warn(`forward failed ${from.alias} -> ${other.alias}: ${errorText(error)}`);
+        }
       }
+      if (!sent) state.forwardCount[fromAlias] = Math.max(0, (state.forwardCount[fromAlias] || 0) - 1);
     } catch (error) {
       state.diag.forward = `轉述出錯：${errorText(error)}`;
     }
@@ -791,7 +993,9 @@ export default defineApp(async (sdk) => {
       const errors = [];
       let recent = false;
       const lists = await Promise.all(
-        ROOM.map(async (member) => {
+        state.members
+          .filter((member) => member.configured)
+          .map(async (member) => {
           try {
             const rows = await fetchMemberRows(member);
             const overlap = rows.length ? findOverlap(member.alias, rows) : null;
@@ -1376,21 +1580,55 @@ export default defineApp(async (sdk) => {
   // ---- 後端路由（頁面用 hana.api.fetch 呼叫） ----
 
   await sdk.routes.register((app) => {
-    app.get("/live", (c) => {
+    app.get("/live", async (c) => {
+      // 0.13.0：member 名單由設定讀（懶讀；改設定最多 MEMBER_REFRESH_MS 後生效）
+      try {
+        await ensureMembers();
+      } catch (error) {
+        state.diag.lastError = `讀取設定失敗：${errorText(error)}`;
+      }
       const after = intInRange(c.req.query("after"), 0, 0, Number.MAX_SAFE_INTEGER);
       return c.json({
         ok: true,
         items: state.live.filter((item) => item.seq > after),
         cursor: state.seq,
         waiting: { ...state.waiting },
-        delayed: state.delayed ? { alias: state.delayed.alias, name: state.delayed.name, at: state.delayed.at } : null,
-        members: ROOM.map((member) => ({ alias: member.alias, name: member.name })),
+        delayed: state.delayed ? { aliases: [...state.delayed.aliases], names: [...state.delayed.names], at: state.delayed.at } : null,
+        members: state.members.map((member) => ({ alias: member.alias, name: member.name, slot: member.slot, configured: member.configured })),
+        user: { alias: USER.alias, name: USER.name },
         diag: state.diag,
       });
     });
 
+    // 0.13.0：列 session（title ＋ 啟動 id）—— 設定頁要填 session id，房裡這則幫用戶找
+    app.get("/sessions", async (c) => {
+      try {
+        const reply = await sdk.sessions.list({ scope: "all", lifecycle: "active" });
+        const rows = [];
+        for (const row of reply?.sessions || []) {
+          if (!row?.sessionId) continue;
+          rows.push({
+            sessionId: row.sessionId,
+            title: cleanString(row.title) || cleanString(row.firstMessage) || "（沒有標題）",
+            agentName: cleanString(row.agentName),
+            messageCount: typeof row.messageCount === "number" ? row.messageCount : null,
+            modified: typeof row.modified === "number" || typeof row.modified === "string" ? row.modified : null,
+          });
+        }
+        rows.sort((a, b) => {
+          const ta = typeof a.modified === "number" ? a.modified : Date.parse(String(a.modified || "")) || 0;
+          const tb = typeof b.modified === "number" ? b.modified : Date.parse(String(b.modified || "")) || 0;
+          return tb - ta;
+        });
+        return c.json({ ok: true, sessions: rows.slice(0, 100), total: rows.length });
+      } catch (error) {
+        return c.json({ ok: false, error: `讀取 session 清單失敗：${errorText(error)}` }, 500);
+      }
+    });
+
     app.get("/history", async (c) => {
       try {
+        await ensureMembers();
         const limit = intInRange(c.req.query("limit"), 30, 1, 100);
         const cursor = intInRange(c.req.query("cursor"), 0, 0, 1_000_000);
         const wantFresh = c.req.query("refresh") === "1";
@@ -1432,14 +1670,31 @@ export default defineApp(async (sdk) => {
         return c.json({ ok: false, error: `訊息太長（上限 ${MAX_TEXT_LENGTH} 字）` }, 400);
       }
 
-      // ---- @ 提及（0.10.0；0.11.0：@ 唔再 restrict 送件）----
-      // @Agent A／@Agent B → 兩邊都送（to 欄照記 → bubble 顯示「（對…說）」）；照樣順序送；
-      // 只 @使用者（冇 @ AI）→ 舊行為：純文字標記、只上房（冇送出）；
-      // 冇 @ → 兩邊送。
-      const mentions = parseMentions(text);
-      const aiTargets = ROOM.filter((member) => mentions.includes(member.alias));
-      const mentionOnlyRuoyu = aiTargets.length === 0 && mentions.includes(USER.alias);
-      const targets = mentionOnlyRuoyu ? [] : ROOM.slice();
+      // ---- @ 提及（0.13.0：由設定的顯示名生成）----
+      // @某位 member 的顯示名／alias → 只送給那位；@所有人 → 全部；
+      // 只 @使用者（冇 @ member）→ 純文字標記、只上房（冇送出）；
+      // 冇 @ → 全部 member 送。
+      try {
+        await ensureMembers();
+      } catch (error) {
+        state.diag.lastError = `讀取設定失敗：${errorText(error)}`;
+      }
+      const roomMembers = configuredMembers();
+      if (!roomMembers.length) {
+        return c.json(
+          { ok: false, error: "還沒設定 member：去 Hana「設定 → 多聲房」填成員 1／2 的 session id（房的右上角 ⚙ 有 session id 清單）" },
+          400
+        );
+      }
+      const mentions = parseMentions(text, state.members);
+      const mentionAll = mentions.includes(MENTION_ALL);
+      const mentionedAliases = mentions.filter((alias) => alias !== MENTION_ALL && alias !== USER.alias);
+      const mentionOnlyUser = !mentionAll && mentionedAliases.length === 0 && mentions.includes(USER.alias);
+      let targets = [];
+      if (mentionAll) targets = roomMembers.slice();
+      else if (mentionedAliases.length) targets = roomMembers.filter((member) => mentionedAliases.includes(member.alias));
+      else if (mentionOnlyUser) targets = [];
+      else targets = roomMembers.slice();
       const toField = mentions.length > 0 ? mentions : undefined;
 
       // 這一輪「使用者說」的時間 = 她按下送出的瞬間（send 都未發生）。
@@ -1453,58 +1708,60 @@ export default defineApp(async (sdk) => {
       let delayedInfo = null;
 
       if (targets.length > 0) {
-        /* 順序送（0.11.0）：新 /send 之前，上一輪仲等緊嘅「第二棒」即刻送咗先（唔好死鎖；順序唔會亂） */
+        /* 順序送（0.11.0）：新 /send 之前，上一輪仲等緊嘅接力未送嘅，即刻送咗先（唔好死鎖；順序唔會亂） */
         if (state.delayed) await runDelayedSend("new-send");
 
         state.roundSeq += 1;
-        /* 奇數輪 → sapling 先、偶數輪 → shi 先（delay 0 舊行為：照 ROOM 次序，sapling 先） */
-        const firstAlias = delayMs > 0 ? (state.roundSeq % 2 === 1 ? "sapling" : "shi") : "sapling";
-        const first = ROOM.find((member) => member.alias === firstAlias);
-        const second = ROOM.find((member) => member.alias !== firstAlias);
+        /* round-robin（0.13.0）：第 1 輪 member0 先，第 2 輪 member1 先…（delay 0 時一樣 rotation，只係即刻送） */
+        const ordered = rotateList(targets, state.roundSeq - 1);
+        const first = ordered[0];
+        const rest = ordered.slice(1);
 
-        const seqAtSend = state.seq; // 第二棒補充用：seq 大過呢個嘅先算「第一棒送出之後嘅房回覆」
+        const seqAtSend = state.seq; // 接力補充用：seq 大過呢個嘅先算「第一棒送出之後嘅房回覆」
         const r1 = await deliverToMember(first, outboundText, sentAt);
         results.push(r1);
         if (r1.accepted) anyAccepted = true;
 
-        if (delayMs > 0) {
-          /* 第二棒：delayMs 之後送（原句＋房間補充）；佢嘅回覆照上房（deliverToMember 會排 pendingQueue） */
+        if (rest.length && delayMs > 0) {
+          /* 其餘各位：delayMs 之後送（原句＋房間補充）；佢哋嘅回覆照上房（deliverToMember 會排 pendingQueue） */
           const at = Date.now() + delayMs;
           const timer = setTimeout(() => {
             void runDelayedSend("timer");
           }, delayMs);
           state.delayed = {
             timer,
-            alias: second.alias,
-            name: second.name,
+            aliases: rest.map((member) => member.alias),
+            names: rest.map((member) => member.name),
             at,
             firstAlias: first.alias,
             original: text,
             since: sentAt,
             seqAt: seqAtSend,
           };
-          delayedInfo = { alias: second.alias, name: second.name, at };
+          delayedInfo = { aliases: rest.map((member) => member.alias), names: rest.map((member) => member.name), at };
         } else {
-          /* delay 0（測試用／舊行為）：即時送第二棒，唔加補充 */
-          const r2 = await deliverToMember(second, outboundText, sentAt);
-          results.push(r2);
-          if (r2.accepted) anyAccepted = true;
+          /* delay 0（測試用／舊行為）：其餘各位即時送，唔加補充 */
+          for (const member of rest) {
+            const r = await deliverToMember(member, outboundText, sentAt);
+            results.push(r);
+            if (r.accepted) anyAccepted = true;
+          }
         }
       }
 
       // accepted:true 只代表對方收到了，不代表讀了 —— 訊息流上只顯示「使用者 說」＋「等回」。
-      // @使用者（冇 @ AI）：純文字標記 → ok:true、上房、冇結果／冇送出、唔開新一輪。
+      // @使用者（冇 @ member）：純文字標記 → ok:true、上房、冇結果／冇送出、唔開新一輪。
       const items = [];
-      if (anyAccepted || mentionOnlyRuoyu || delayedInfo) {
+      if (anyAccepted || mentionOnlyUser || delayedInfo) {
         items.push(pushLive({ who: USER.alias, name: USER.name, kind: "user", text, time: sentAt, to: toField }));
       }
       if (anyAccepted || delayedInfo) {
-        // 新一輪（使用者發話）：轉述窗口由呢刻重新計，每邊轉述次數歸零
+        // 新一輪（使用者發話）：轉述窗口由呢刻重新計，每位轉述次數歸零
         state.round = { since: sentAt };
-        state.forwardCount = { sapling: 0, shi: 0 };
+        for (const alias of Object.keys(state.forwardCount)) state.forwardCount[alias] = 0;
       }
       return c.json({
-        ok: anyAccepted || mentionOnlyRuoyu || Boolean(delayedInfo),
+        ok: anyAccepted || mentionOnlyUser || Boolean(delayedInfo),
         items,
         cursor: state.seq,
         waiting: { ...state.waiting },
@@ -1588,13 +1845,13 @@ export default defineApp(async (sdk) => {
     });
   });
 
-  // ---- tool：room_say（給 sapling／Agent B 在回覆途中分段貼上群聊用）----
+  // ---- tool：room_say（給房裡頭 member 在回覆途中分段貼上群聊用）----
   // 唔受隱私閘（pending）限制：tool 係它們主動貼，直接 pushLive（順便 recordLog）。
 
   function aliasFromContext(context) {
     const sessionId = typeof context?.sessionId === "string" ? context.sessionId : null;
     if (sessionId) {
-      const member = ROOM.find((item) => item.sessionId === sessionId);
+      const member = state.members.find((item) => item.sessionId === sessionId);
       if (member) return member.alias;
     }
     const sessionPath = typeof context?.sessionPath === "string" ? context.sessionPath : null;
@@ -1608,18 +1865,24 @@ export default defineApp(async (sdk) => {
     return null;
   }
 
+  /** 錯誤訊息用：現時 member 的 alias 列表。 */
+  function memberAliasList() {
+    const list = configuredMembers().map((member) => member.alias);
+    return list.length ? list.join("、") : "（還沒有設定 member）";
+  }
+
   let roomSayTool = null;
   try {
     roomSayTool = await sdk.tools.register({
       name: "room_say",
       description:
-        "把一段文字貼進「三人群聊」房間的訊息流（給群聊 app 看）。要分段說就一個回合多次呼叫，每次一條。" +
+        "把一段文字貼進「多聲房」房間的訊息流（給房裡的人看）。要分段說就一個回合多次呼叫，每次一條。" +
         "正常回覆有【群聊】標記會自動上房，不需要再呼叫 room_say；這個 tool 是主動貼上（例如想分段、或想補一句）。",
       parameters: {
         type: "object",
         properties: {
           text: { type: "string", description: "要貼上群聊的那條訊息（純文字）" },
-          who: { type: "string", enum: ["sapling", "shi"], description: "可選；一般由呼叫者的 session 自動判斷" },
+          who: { type: "string", description: "可選；member 的 alias 或顯示名。一般由呼叫者的 session 自動判斷" },
         },
         required: ["text"],
       },
@@ -1631,17 +1894,24 @@ export default defineApp(async (sdk) => {
         if (text.length > ROOM_SAY_MAX_CHARS) {
           return { content: [{ type: "text", text: `room_say 太長（上限 ${ROOM_SAY_MAX_CHARS} 字）；要分段就多次呼叫。` }], isError: true };
         }
-        let alias = aliasFromContext(args?.context);
-        if (!alias && (args?.who === "sapling" || args?.who === "shi")) alias = args.who;
-        if (!alias) {
+        await ensureMembers();
+        let member = null;
+        const contextAlias = aliasFromContext(args?.context);
+        if (contextAlias) member = state.members.find((item) => item.alias === contextAlias) || null;
+        if (!member) member = memberByAliasOrName(args?.who);
+        if (!member) {
           return {
-            content: [{ type: "text", text: "room_say 無法判斷是哪個 session 在說話（context 對不上 sapling／Agent B）；可以加 who: \"sapling\" 或 \"shi\"。" }],
+            content: [
+              {
+                type: "text",
+                text: `room_say 無法判斷是哪個 session 在說話（context 對不上房裡任何 member）；可以加 who（member 的 alias：${memberAliasList()}）。`,
+              },
+            ],
             isError: true,
           };
         }
-        const member = ROOM.find((item) => item.alias === alias);
-        const item = pushLive({ who: alias, name: member.name, kind: "assistant", text, time: Date.now() });
-        await forwardToOtherSide(alias, text);
+        const item = pushLive({ who: member.alias, name: member.name, kind: "assistant", text, time: Date.now() });
+        await forwardToOtherSide(member.alias, text);
         return { content: [{ type: "text", text: `已貼上群聊 ✦ ${member.name}：${text}` }], details: { roomItemId: item.id, seq: item.seq } };
       },
     });
@@ -1650,28 +1920,43 @@ export default defineApp(async (sdk) => {
   }
   void roomSayTool;
 
-  // room_at：貼一句並 @ 指定對象（顯示標籤「對 Agent A／使用者／Agent B 說」）。
-  const ROOM_AT_TARGETS = ["sapling", "shi", "ruoyu"];
+  // room_at：貼一句並 @ 指定對象（顯示標籤「對…說」）。who 接受 member 的 alias／顯示名、使用者（ruoyu）、或者 all（所有人）。
   let roomAtTool = null;
   try {
     roomAtTool = await sdk.tools.register({
       name: "room_at",
       description:
-        "在「三人群聊」房間的訊息流貼一句，並且 @ 指定對象（房間會顯示「對 Agent A／使用者／Agent B 說」的標籤）。" +
-        "who：sapling（Agent A）、shi（Agent B）、ruoyu（使用者）。貼的就是你真正想說的那句，不要加前綴。",
+        "在「多聲房」房間的訊息流貼一句，並且 @ 指定對象（房間會顯示「對…說」的標籤）。" +
+        "who：房裡 member 的 alias 或顯示名、ruoyu（使用者）、all（所有人）。貼的就是你真正想說的那句，不要加前綴。",
       parameters: {
         type: "object",
         properties: {
-          who: { type: "string", enum: ["sapling", "shi", "ruoyu"], description: "@ 的對象（被 @ 的那位）" },
+          who: { type: "string", description: "@ 的對象：member 的 alias／顯示名、ruoyu（使用者）或 all（所有人）" },
           text: { type: "string", description: "要貼上群聊的那條訊息（純文字）" },
         },
         required: ["who", "text"],
       },
       execute: async (args) => {
-        const target = typeof args?.who === "string" ? args.who : "";
+        const rawTarget = typeof args?.who === "string" ? args.who.trim() : "";
         const text = typeof args?.text === "string" ? args.text.trim() : "";
-        if (!ROOM_AT_TARGETS.includes(target)) {
-          return { content: [{ type: "text", text: "room_at 的 who 必須是 sapling、shi 或 ruoyu。" }], isError: true };
+        await ensureMembers();
+        let target = null;
+        if (rawTarget === USER.alias || rawTarget === USER.name) target = USER.alias;
+        else if (rawTarget.toLowerCase() === MENTION_ALL) target = MENTION_ALL;
+        else {
+          const member = memberByAliasOrName(rawTarget);
+          if (member) target = member.alias;
+        }
+        if (!target) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `room_at 的 who 必須是房裡 member 的 alias／顯示名（${memberAliasList()}）、${USER.alias}（使用者），或者 ${MENTION_ALL}（所有人）。`,
+              },
+            ],
+            isError: true,
+          };
         }
         if (!hasVisible(text)) {
           return { content: [{ type: "text", text: "room_at 需要 text（不能空白）。" }], isError: true };
@@ -1679,18 +1964,23 @@ export default defineApp(async (sdk) => {
         if (text.length > ROOM_SAY_MAX_CHARS) {
           return { content: [{ type: "text", text: `room_at 太長（上限 ${ROOM_SAY_MAX_CHARS} 字）；要分段就多次呼叫。` }], isError: true };
         }
-        const alias = aliasFromContext(args?.context);
-        if (!alias) {
+        const contextAlias = aliasFromContext(args?.context);
+        const member = contextAlias ? state.members.find((item) => item.alias === contextAlias) : null;
+        if (!member) {
           return {
-            content: [{ type: "text", text: "room_at 無法判斷是哪個 session 在說話（context 對不上 sapling／Agent B）。" }],
+            content: [
+              {
+                type: "text",
+                text: `room_at 無法判斷是哪個 session 在說話（context 對不上房裡任何 member：${memberAliasList()}）。`,
+              },
+            ],
             isError: true,
           };
         }
-        const member = ROOM.find((item) => item.alias === alias);
-        const item = pushLive({ who: alias, name: member.name, kind: "assistant", text, time: Date.now(), to: [target] });
-        await forwardToOtherSide(alias, text);
+        const item = pushLive({ who: member.alias, name: member.name, kind: "assistant", text, time: Date.now(), to: [target] });
+        await forwardToOtherSide(member.alias, text);
         return {
-          content: [{ type: "text", text: `已貼上群聊並 @ ${MENTION_LABEL[target]} ✦ ${member.name}：${text}` }],
+          content: [{ type: "text", text: `已貼上群聊並 @ ${mentionLabel(target)} ✦ ${member.name}：${text}` }],
           details: { roomItemId: item.id, seq: item.seq, to: target },
         };
       },
@@ -1713,7 +2003,8 @@ export default defineApp(async (sdk) => {
   await loadLog();
   await loadHostHistoryState();
 
-  await resolvePaths();
+  // 0.13.0：setup 階段讀唔到設定（sdk.config 要 app 載入完成先通）——
+  // member／sessionPath 由 /live、/send、/history 同 bus 事件觸發的 ensureMembers() 懶讀。
   lastPathRefresh = Date.now();
   // 即時語音辨識：載入時背景預編譯 helper（第一次按 🎤 就唔使等 compile）
   if (process.platform === "darwin") {
@@ -1721,5 +2012,5 @@ export default defineApp(async (sdk) => {
       state.diag.liveStt = `預編譯失敗：${errorText(error)}`;
     });
   }
-  await sdk.logger.info("group-chat loaded");
+  await sdk.logger.info("session-group-chat loaded");
 });

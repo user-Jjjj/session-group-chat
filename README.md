@@ -1,60 +1,58 @@
-# 三人群聊 · Hana 多 agent 房
+# 多聲房 · Hana 多 agent 房
 
-> ⚠️ **安裝前第一件事：改 `index.js` 的 `ROOM` 兩個 `sessionId`**（現時是 placeholder `.sess_AGENT_A_…`／`.sess_AGENT_B_…`）。不改，它不會連到你的 agent。
+> 版本 0.13.0。成員由 app 設定填（**不用再改 `index.js`**）。
 
+一個 Hana App：**一個房，2–4 條聲音，同一條訊息流。**
 
-
-一個 Hana App：**一個房，幾條聲音，同一條訊息流。**
-
-你打一句（或按 🎤 講一句，即時語音轉錄），訊息會送進各自 agent 的本窗（session），
+你打一句（或按 🎤 講一句，即時語音轉錄），訊息會送進各個 agent 自己的 session，
 他們的回覆再回到同一個房，跟你自己的說話排在一起。
 
-為甚麼做：Hana 多數 app 是「一個 agent 一面板」。如果你想跟兩個、三個 agent 一起談同一件事，
-你就要開幾個窗、自己抄來抄去。這個房把它們放在同一條訊息流上。
+為甚麼做：Hana 多數 app 是「一個 agent 一面板」。想跟兩個、三個、四個 agent 談同一件事，
+就要開幾個窗、自己抄來抄去。這個房把它們放在同一條訊息流上。
+
+## 設定（第一次用先做）
+
+Hana →「設定」→ 左邊選 **多聲房**：
+
+| 欄位 | 填什麼 | 留空 |
+| --- | --- | --- |
+| 成員 N · session id | 要在房裡對話的 agent 的 session（`sess_` 開頭那串） | 這一格不啟用 |
+| 成員 N · 顯示名 | 房裡怎樣叫它，也是 `@` 的名字（`@名` → 只送給它） | 自動用 session 標題 |
+| 成員 N · alias（可選） | 英文代號（字母、數字、`_`、`-`） | `member1`、`member2`… |
+
+- 至少填成員 1、成員 2；要三個／四個 agent 就填成員 3、4。
+- **session id 哪裡找**：打開「房」→ 按右上角 **⚙** → 列出你所有 session（標題 ＋ `sess_…`），按「複製」，貼到設定頁的「成員 N · session id」。
+- 改完設定 1–3 秒內自動生效，不用重啟 app。
+- 完全沒設定時房子照開，會看到兩格「未設定」＋ 提示。
 
 ## 功能
 
 - 一個房：訊息流＋輸入框（打字／🎤 語音，macOS 本機語音辨識）
 - 訊息送進各 agent 的 session；回覆自動回到房
-- 每個 agent 可以 `@` 點名（房內顯示、送對應 session）
-- 新訊息提示音
-- 房內記錄（sdk.storage.global）跨 reload 保留
+- `@名` 只送給那位；`@所有人` 送全部；只 `@使用者` 就只上房不送
+- 輪流先答（round-robin）：第 1 輪成員 1 先、第 2 輪成員 2 先…，其餘各位隔約 15 秒接力（帶「房間補充」）
+- 一位 member 在房裡的回覆，會自動轉述給其餘各位（真訊息，可以回一兩句）
+- 新訊息提示音；房內記錄（`sdk.storage.global`）跨 reload 保留
 - 手機／桌面皆可開（Hana app 介面）
 
 ## 需求
 
-- HanaAgent **1.6.74-beta 或以上**（用 `manifestVersion 2` app 介面）
+- HanaAgent **1.6.74-beta 或以上**（`manifestVersion 2`）
 - 兩個或以上 Hana session（agent 的本窗）
-- 語音轉錄：macOS（SFSpeechRecognizer，經 JXA 腳本）；沒有 macOS 就不按 🎤 即可
-
-## 安裝
-
-1. 下載這個 repo，放在 `~/.hanako/apps/group-chat/`（或者放入你自己的 apps 目錄）
-2. **改 `index.js` 頭 30 行左右**：
-
-   ```js
-   const ROOM = [
-     { alias: "a", name: "Agent A", sessionId: "sess_…" },   // ← 你的第一個 session
-     { alias: "b", name: "Agent B", sessionId: "sess_…" },   // ← 你的第二個 session
-   ];
-   const USER = { alias: "me", name: "你" };
-   ```
-
-   sessionId 可以在 Hana 的 session 清單／URL 找到（`sess_` 開頭那串）。
-3. 重開 Hana（或在 app 管理載入）；在應用市集／app 面板打開「三人群聊」的「房」card。
-
-> 現時 `ROOM` 是硬編碼的（原本是為三個特定的人寫的）。想改成在 UI 揀 session 是可以做的下一步。
+- 語音轉錄：macOS（SFSpeechRecognizer）；沒有 macOS 就不按 🎤 即可
 
 ## 檔案
 
 | 檔 | 甚麼 |
-|---|---|
-| `manifest.json` | app 定義（capabilities／card／route） |
-| `index.js` | 主邏輯：訊息流、送 session、讀回覆、pending、語音 |
-| `ui/` | 房的介面（HTML／CSS／JS） |
-| `assets/` | icon、封面、語音腳本（`stt.jxa.js`、`live-stt.swift`） |
+| --- | --- |
+| `manifest.json` | app 定義（名字、設定 schema、capabilities、card、route） |
+| `index.js` | 主邏輯：讀設定 → 成員、訊息流、送 session、讀回覆、pending、語音 |
+| `ui/` | 房的介面（HTML／CSS／JS）＋ ⚙ session id 面板 |
+| `assets/` | icon、語音腳本（`stt.jxa.js`、`live-stt.swift`） |
 | `sdk/` | Hana App SDK（隨 app 附的 type／client） |
-| `dev/local-check.mjs` | 本機簡單檢查腳本 |
+| `CHANGELOG.md` | 0.13.0 改了什麼、設定怎樣填 |
+| `dev/member-check.mjs` | 本機假 sdk 測試（0.13.0：設定→成員、@、round-robin）；`node dev/member-check.mjs` |
+| `dev/local-check.mjs` | 舊的本機測試（0.12.x，已過時） |
 
 ## cap 一覽（manifest）
 

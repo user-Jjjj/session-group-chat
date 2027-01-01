@@ -1,9 +1,9 @@
 {
   "manifestVersion": 2,
-  "id": "group-chat",
-  "name": "三人群聊",
-  "version": "0.12.3",
-  "description": "三個人的群聊窗：你打一句（或講一句，經即時語音轉錄邊講邊見字），送進兩個 agent 各自的本窗，兩邊的回覆回到同一個訊息流。要自己改 ROOM 的 sessionId。",
+  "id": "session-group-chat",
+  "name": "多聲房",
+  "version": "0.13.1",
+  "description": "一個房，2–4 個 agent，同一條訊息流：你打字或講話（即時語音轉錄），訊息送進各個 agent 自己的 session，回覆回到同一個房。到「設定 → 多聲房」填每個成員的 session id。",
   "entry": "index.js",
   "icon": "assets/icon.svg",
   "minAppVersion": "1.6.74-beta",
@@ -16,11 +16,91 @@
     "app/tools.expose-to-model"
   ],
   "contributes": {
+    "settings": {
+      "title": "多聲房",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "member1SessionId": {
+            "type": "string",
+            "title": "成員 1 · session id",
+            "description": "要放進房的 agent 的 session（sess_ 開頭那串）。留空 = 這一格不啟用。怎樣找：打開「房」→ 按右上角 ⚙ → 清單列出你所有 session，按「複製」→ 貼在這裡。",
+            "default": ""
+          },
+          "member1Name": {
+            "type": "string",
+            "title": "成員 1 · 顯示名",
+            "description": "房裡怎樣叫它，也是 @ 的名字（@名 → 只送給它）。留空 = 自動用那個 session 的標題。",
+            "default": ""
+          },
+          "member1Alias": {
+            "type": "string",
+            "title": "成員 1 · alias（可選）",
+            "description": "英文代號（字母、數字、_、-），例如 a。留空 = member1。",
+            "default": ""
+          },
+          "member2SessionId": {
+            "type": "string",
+            "title": "成員 2 · session id",
+            "description": "第二位 agent 的 session（sess_ 開頭那串）。至少填成員 1 同成員 2 就是「兩個 agent 的房」。",
+            "default": ""
+          },
+          "member2Name": {
+            "type": "string",
+            "title": "成員 2 · 顯示名",
+            "description": "留空 = 自動用那個 session 的標題。",
+            "default": ""
+          },
+          "member2Alias": {
+            "type": "string",
+            "title": "成員 2 · alias（可選）",
+            "description": "留空 = member2。",
+            "default": ""
+          },
+          "member3SessionId": {
+            "type": "string",
+            "title": "成員 3 · session id（可留空）",
+            "description": "要三個 agent 才填。留空 = 不啟用。",
+            "default": ""
+          },
+          "member3Name": {
+            "type": "string",
+            "title": "成員 3 · 顯示名",
+            "description": "留空 = 自動用那個 session 的標題。",
+            "default": ""
+          },
+          "member3Alias": {
+            "type": "string",
+            "title": "成員 3 · alias（可選）",
+            "description": "留空 = member3。",
+            "default": ""
+          },
+          "member4SessionId": {
+            "type": "string",
+            "title": "成員 4 · session id（可留空）",
+            "description": "要四個 agent 才填。留空 = 不啟用。",
+            "default": ""
+          },
+          "member4Name": {
+            "type": "string",
+            "title": "成員 4 · 顯示名",
+            "description": "留空 = 自動用那個 session 的標題。",
+            "default": ""
+          },
+          "member4Alias": {
+            "type": "string",
+            "title": "成員 4 · alias（可選）",
+            "description": "留空 = member4。",
+            "default": ""
+          }
+        }
+      }
+    },
     "cards": [
       {
         "id": "room",
         "title": "房",
-        "description": "三個人的群聊：上面是訊息流，下面是輸入框（可以打字，也可以按 🎤 講）。",
+        "description": "一個房的訊息流：上面是你和 2–4 個 agent 的訊息，下面是輸入框（可以打字，也可以按 🎤 講）。",
         "route": "/index.html",
         "face": {
           "image": "assets/cover.svg"

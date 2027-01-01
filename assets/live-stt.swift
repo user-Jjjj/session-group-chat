@@ -1,4 +1,4 @@
-// group-chat · live STT helper（即時語音轉錄；dictation 模式：一段講完自動定稿，但唔停錄音）
+// session-group-chat · live STT helper（即時語音轉錄；dictation 模式：一段講完自動定稿，但唔停錄音）
 //
 // 用法：live-stt [locale]（預設 zh-HK）
 // stdout：一行一個 JSON
@@ -41,7 +41,7 @@ func emit(_ obj: [String: Any]) {
 }
 
 let stateLock = NSLock()
-let workQueue = DispatchQueue(label: "group-chat.live-stt.work")
+let workQueue = DispatchQueue(label: "session-group-chat.live-stt.work")
 
 let audioEngine = AVAudioEngine()
 var recognizer: SFSpeechRecognizer?

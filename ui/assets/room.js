@@ -23,14 +23,12 @@ const els = {
   voice: document.getElementById("voice"),
   mention: document.getElementById("mention"),
   soundToggle: document.getElementById("sound-toggle"),
+  idsToggle: document.getElementById("ids-toggle"),
+  idsPanel: document.getElementById("ids-panel"),
 };
 
-// @ 提及選單（只列我們兩個：Agent B = shi、Agent A = sapling；使用者唔在選單）
-const MENTIONS = [
-  { label: "Agent B", alias: "shi" },
-  { label: "Agent A", alias: "sapling" },
-];
-const MENTION_LABELS = { sapling: "Agent A", ruoyu: "使用者", shi: "Agent B" };
+// @ 提及選單（0.13.0）：由設定裡的 member 名單生成（顯示名），另加「所有人」；使用者唔在選單
+const MENTION_ALL = "all";
 let mentionState = null; // { start, end, items, index }
 
 // 新訊息提示音（macOS 系統聲，經後端 /sound 取 WAV）
@@ -43,11 +41,9 @@ try {
 let soundAudio = null;
 let soundLoading = null;
 
-const NAME_FALLBACK = { ruoyu: "使用者", sapling: "sapling", shi: "Agent B" };
-let members = [
-  { alias: "sapling", name: "sapling" },
-  { alias: "shi", name: "Agent B" },
-];
+// member 名單同使用者名由後端 /live 送來（後端由 app 設定讀；房間自己不再寫死）
+let user = { alias: "ruoyu", name: "使用者" };
+let members = [];
 
 const items = []; // 依時間升序
 const seen = new Set(); // item.id
@@ -113,14 +109,27 @@ function compareItems(a, b) {
   return (a.time || 0) - (b.time || 0) || kindRank(a) - kindRank(b) || a.id.localeCompare(b.id);
 }
 
+// 0.12.x 舊記錄的 alias（寫死年代的 sapling／shi）；只為舊訊息的「對…說」標籤好看，唔影響新邏輯
+const LEGACY_NAMES = { sapling: "Agent A", shi: "Agent B" };
+
 function nameOf(alias) {
-  if (alias === "ruoyu") return NAME_FALLBACK.ruoyu;
+  if (alias === user.alias) return user.name;
+  if (alias === MENTION_ALL) return "所有人";
   const found = members.find((member) => member.alias === alias);
-  return found ? found.name : NAME_FALLBACK[alias] || alias;
+  return found ? found.name : LEGACY_NAMES[alias] || alias;
 }
 
 function mentionLabelOf(alias) {
-  return MENTION_LABELS[alias] || nameOf(alias);
+  return nameOf(alias);
+}
+
+/** @ 選單的候選：已設定的 member（顯示名）＋ 所有人。 */
+function mentionCandidates() {
+  const list = members
+    .filter((member) => member.configured !== false)
+    .map((member) => ({ label: member.name, alias: member.alias }));
+  if (list.length > 1) list.push({ label: "所有人", alias: MENTION_ALL });
+  return list;
 }
 
 function setConn(state) {
@@ -183,7 +192,8 @@ function mergeItems(incoming) {
 
 function itemNode(item) {
   const article = document.createElement("article");
-  article.className = `msg who-${item.who} kind-${item.kind || "assistant"}`;
+  const foundMember = members.find((member) => member.alias === item.who);
+  article.className = `msg who-${item.who} kind-${item.kind || "assistant"}${foundMember && foundMember.slot ? ` who-slot-${foundMember.slot}` : ""}`;
   article.dataset.id = item.id;
 
   const head = document.createElement("div");
@@ -247,14 +257,16 @@ function render() {
 function applyWaiting(waiting, delayed) {
   const waitingNames = [];
   for (const member of members) {
+    if (member.configured === false) continue;
     if (waiting && waiting[member.alias] === true) waitingNames.push(member.name);
   }
   const parts = [];
   if (waitingNames.length) parts.push(`已送出，等待回覆：${waitingNames.join("、")}`);
-  // 順序送（0.11.0）：第二棒未送（30 秒後接力）
-  if (delayed && delayed.alias) {
+  // 順序送（0.11.0；0.13.0：其餘各位一個 timer 送）
+  if (delayed && ((Array.isArray(delayed.names) && delayed.names.length) || delayed.name)) {
+    const names = Array.isArray(delayed.names) && delayed.names.length ? delayed.names : [delayed.name || delayed.alias];
     const secs = Math.max(0, Math.ceil((Number(delayed.at) - Date.now()) / 1000));
-    parts.push(`下一棒：${delayed.name || delayed.alias}（${Number.isFinite(secs) ? secs : 0} 秒後送出）`);
+    parts.push(`下一棒：${names.join("、")}（${Number.isFinite(secs) ? secs : 0} 秒後送出）`);
   }
   els.waiting.hidden = parts.length === 0;
   els.waiting.textContent = parts.join("；");
@@ -276,6 +288,7 @@ function applyDiag(diag) {
   if (typeof diag.storage === "string" && diag.storage.startsWith("failed")) {
     problems.push(`無法保存房間記錄（${diag.storage}）`);
   }
+  if (diag.setup) problems.push(diag.setup);
   if (diag.lastError) problems.push(diag.lastError);
   setNotice(problems.length ? [...new Set(problems)].join("；") : null);
 }
@@ -286,6 +299,9 @@ async function pollLive() {
   const data = await api(`live?after=${liveCursor}`);
   if (data.ok !== true) throw new Error(data.error || "回覆格式不對");
   if (Array.isArray(data.members)) members = data.members;
+  if (data.user && typeof data.user === "object" && typeof data.user.name === "string" && data.user.name) {
+    user = { alias: typeof data.user.alias === "string" && data.user.alias ? data.user.alias : user.alias, name: data.user.name };
+  }
   if (typeof data.cursor === "number") liveCursor = Math.max(liveCursor, data.cursor);
   applyWaiting(data.waiting || {}, data.delayed);
   applyDiag(data.diag);
@@ -780,7 +796,7 @@ function updateMentionMenu() {
     return;
   }
   const query = match[1].toLowerCase();
-  const items = MENTIONS.filter(
+  const items = mentionCandidates().filter(
     (item) => item.label.toLowerCase().startsWith(query) || item.alias.toLowerCase().startsWith(query)
   );
   if (!items.length) {
@@ -808,6 +824,114 @@ function chooseMention(index) {
   }
   autoGrow();
 }
+// ---------- ⚙ session id 清單（設定要填 session id；房裡這則幫用戶找）----------
+
+function hideIdsPanel() {
+  if (!els.idsPanel) return;
+  els.idsPanel.hidden = true;
+  els.idsPanel.replaceChildren();
+  if (els.idsToggle) els.idsToggle.setAttribute("aria-pressed", "false");
+}
+
+async function copyText(text) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* 退下試舊方法 */
+  }
+  try {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand("copy");
+    area.remove();
+    return ok === true;
+  } catch {
+    return false;
+  }
+}
+
+function idsRow(row) {
+  const line = document.createElement("div");
+  line.className = "ids-row";
+
+  const title = document.createElement("span");
+  title.className = "ids-title";
+  title.textContent = [row.title, row.agentName ? `（${row.agentName}）` : ""].join("");
+
+  const id = document.createElement("code");
+  id.className = "ids-id";
+  id.textContent = row.sessionId;
+
+  const copy = document.createElement("button");
+  copy.type = "button";
+  copy.className = "mention-item";
+  copy.textContent = "複製";
+  copy.addEventListener("click", () => {
+    void copyText(row.sessionId).then((ok) => {
+      copy.textContent = ok ? "已複製" : "長按選取";
+      window.setTimeout(() => {
+        copy.textContent = "複製";
+      }, 1500);
+    });
+  });
+
+  line.append(title, id, copy);
+  return line;
+}
+
+async function toggleIdsPanel() {
+  if (!els.idsPanel) return;
+  if (!els.idsPanel.hidden) {
+    hideIdsPanel();
+    return;
+  }
+  els.idsPanel.replaceChildren();
+  els.idsPanel.hidden = false;
+  els.idsToggle?.setAttribute("aria-pressed", "true");
+
+  const hint = document.createElement("p");
+  hint.className = "ids-hint";
+  hint.textContent =
+    "在 Hana「設定 → 多聲房」填「成員 N · session id」：複製上面／下面的 session id 貼過去（改完 1–3 秒內生效，唔使 reload）。";
+  els.idsPanel.appendChild(hint);
+
+  const loading = document.createElement("p");
+  loading.className = "ids-hint";
+  loading.textContent = "讀取 session 清單…";
+  els.idsPanel.appendChild(loading);
+
+  try {
+    const data = await api("sessions");
+    if (data.ok !== true) throw new Error(data.error || "回覆格式不對");
+    loading.remove();
+    const rows = Array.isArray(data.sessions) ? data.sessions : [];
+    if (!rows.length) {
+      const empty = document.createElement("p");
+      empty.className = "ids-hint";
+      empty.textContent = "找不到 session（或者未授權讀取 session 清單）。";
+      els.idsPanel.appendChild(empty);
+      return;
+    }
+    for (const row of rows) els.idsPanel.appendChild(idsRow(row));
+    if (typeof data.total === "number" && data.total > rows.length) {
+      const more = document.createElement("p");
+      more.className = "ids-hint";
+      more.textContent = `淨係列了最近 ${rows.length} 個（共有 ${data.total} 個）。`;
+      els.idsPanel.appendChild(more);
+    }
+  } catch (error) {
+    loading.textContent = `讀取 session 清單失敗：${error.message}`;
+  }
+}
+
 // ---------- 新訊息提示音 ----------
 
 function setSoundUi() {
@@ -870,6 +994,7 @@ function bindEvents() {
   els.send.addEventListener("click", () => void send());
   els.mic.addEventListener("click", () => toggleMic());
   if (els.soundToggle) els.soundToggle.addEventListener("click", toggleSound);
+  if (els.idsToggle) els.idsToggle.addEventListener("click", () => void toggleIdsPanel());
 
   els.input.addEventListener("input", () => {
     autoGrow();

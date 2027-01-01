@@ -11,10 +11,12 @@
     <header class="room-head">
       <span class="room-title">房</span>
       <span class="head-right">
+        <button id="ids-toggle" type="button" class="sound-toggle" aria-pressed="false" title="member 的 session id 清單">⚙</button>
         <button id="sound-toggle" type="button" class="sound-toggle" aria-pressed="true" title="新訊息提示音">🔔</button>
         <span id="conn" class="conn" data-state="connecting"><i class="conn-dot" aria-hidden="true"></i><span id="conn-text">連線中</span></span>
       </span>
     </header>
+    <section id="ids-panel" class="ids-panel" aria-label="session id 清單" hidden></section>
     <p id="notice" class="notice" role="status" hidden></p>
     <section id="flow" class="flow" aria-live="polite" aria-label="訊息流"></section>
     <footer class="composer">

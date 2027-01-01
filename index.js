@@ -29,6 +29,8 @@ process.once("exit", () => {
  * 使用者是打字的那個，沒有 session。
  */
 const USER = { alias: "ruoyu", name: "使用者" };
+const ROOM_NAME_DEFAULT = "房"; // 0.13.2：房名（設定 roomName）留空時顯示這個
+const ROOM_NAME_MAX = 40;
 const MEMBER_SLOTS = 4; // 設定裡最多 4 格 member
 const MEMBER_UNSET_SLOTS = 2; // 完全冇設定時，房裡顯示兩格「未設定」
 const MEMBER_UNSET_NAME = "未設定";
@@ -290,6 +292,7 @@ export default defineApp(async (sdk) => {
     log: [], // 房間自己的訊息記錄（跨 reload；時間升序）
     // 0.13.0：member 由設定讀（見 ensureMembers）。以下各張 map 都由 member alias 動態擴：
     members: [], // { alias, name, sessionId, configured, slot }
+    roomName: ROOM_NAME_DEFAULT, // 0.13.2：房頂顯示的名字（設定 roomName；留空 = 「房」）
     memberKey: "", // member 名單的指紋（變了才重建 map／重解 sessionPath）
     waiting: {}, // 已送出但未見到回應群聊嘅回覆
     // 隱私閘（0.9.0 改成 pending 隊列）：
@@ -320,8 +323,20 @@ export default defineApp(async (sdk) => {
   let membersLoading = null;
   let membersLoadedAt = 0;
 
+  /** 靜態清字串；類型不對當空。 */
   function cleanString(value) {
     return typeof value === "string" ? value.trim() : "";
+  }
+
+  /** 房名：設定 roomName 去掉空白後的字；空（或未設定）→ 「房」。 */
+  function roomNameFromConfig(all) {
+    const name = cleanString(all?.roomName).slice(0, ROOM_NAME_MAX);
+    return name || ROOM_NAME_DEFAULT;
+  }
+
+  /** 現時的房名（給 /live 用；值在 ensureMembers 讀設定時更新）。 */
+  function roomName() {
+    return state.roomName || ROOM_NAME_DEFAULT;
   }
 
   function slotField(index, field) {
@@ -371,6 +386,7 @@ export default defineApp(async (sdk) => {
     } catch (error) {
       note = `讀取 app 設定失敗：${errorText(error)}`;
     }
+    state.roomName = roomNameFromConfig(all);
     const used = new Set();
     const members = [];
     for (let index = 1; index <= MEMBER_SLOTS; index += 1) {
@@ -1592,6 +1608,7 @@ export default defineApp(async (sdk) => {
         ok: true,
         items: state.live.filter((item) => item.seq > after),
         cursor: state.seq,
+        room: roomName(), // 0.13.2：房名（設定 roomName；留空 = 「房」）
         waiting: { ...state.waiting },
         delayed: state.delayed ? { aliases: [...state.delayed.aliases], names: [...state.delayed.names], at: state.delayed.at } : null,
         members: state.members.map((member) => ({ alias: member.alias, name: member.name, slot: member.slot, configured: member.configured })),

@@ -1,5 +1,14 @@
 # 變更紀錄
 
+## 0.13.2 — 房名可由設定改
+
+- `manifest.json`：`contributes.settings.schema` 最前面加一格 `roomName`（global string，title「房名」，預設 `""`，描述「房頂顯示的名字；留空就是『房』」）。
+- `index.js`：`roomNameFromConfig()` ／ `roomName()`（空、全空白、未設定 → `房`，最長 40 字）；值在 `ensureMembers()` 讀設定時更新，`/live` 回傳新增 `room` 字串。
+- `ui/index.html`：`<title>` 與房頂 `<span class="room-title">` 加上 id（內容仍是預設「房」）；`ui/assets/room.js` 的 `setRoomName()` 收到 `/live` 的 `room` 後同時改房頂文字跟 `document.title`（冇設定＝「房」）。
+- **卡片標題（manifest 的 `contributes.cards[].title: "房"`）與設定頁標籤「多聲房」不跟房名變** —— 那是 host 在 app 未載入之前就要畫的字，動態不了。
+- **`【房】` 前綴不改**：`ROOM_SEND_PREFIX` 仍然固定是 `【房】`（送去 session 的標記），不跟房名變 —— 不然與 session 裡的舊訊息、以及「回覆開頭一行【群聊】」的判別約定會對不上。
+- 版本 0.13.1 → 0.13.2；其餘內容跟 0.13.0／0.13.1 一樣。
+
 ## 0.13.1 — app id 改為 `session-group-chat`
 
 - `manifest.json` 的 `id`：`group-chat` → **`session-group-chat`**（資料夾名同步改為 `session-group-chat`，兩者一致，官方驗證器才收）。
@@ -18,6 +27,7 @@
 
 | 欄位 | 填什麼 | 留空 |
 | --- | --- | --- |
+| `roomName`（房名） | 房頂顯示的名字（頁面標題也一起改） | 「房」 |
 | `memberN_SessionId`（N=1..4，即 `member1SessionId`…） | 要拉進房的 agent 的 session（`sess_` 開頭那串） | 這一格不啟用 |
 | `memberN_Name`（顯示名） | 房裡怎樣叫它；也是 `@` 的名字（`@名` → 只送給它） | 自動用那個 session 的標題 |
 | `memberN_Alias`（可選） | 英文代號（字母、數字、`_`、`-`） | `member1`／`member2`… |

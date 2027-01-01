@@ -25,6 +25,7 @@ const els = {
   soundToggle: document.getElementById("sound-toggle"),
   idsToggle: document.getElementById("ids-toggle"),
   idsPanel: document.getElementById("ids-panel"),
+  roomTitle: document.getElementById("room-title"),
 };
 
 // @ 提及選單（0.13.0）：由設定裡的 member 名單生成（顯示名），另加「所有人」；使用者唔在選單
@@ -44,6 +45,17 @@ let soundLoading = null;
 // member 名單同使用者名由後端 /live 送來（後端由 app 設定讀；房間自己不再寫死）
 let user = { alias: "ruoyu", name: "使用者" };
 let members = [];
+const ROOM_NAME_DEFAULT = "房";
+let roomName = ROOM_NAME_DEFAULT;
+
+/** 0.13.2：房名（設定 roomName；留空 = 「房」）—— 同時改房頂同頁面標題 */
+function setRoomName(raw) {
+  const name = typeof raw === "string" && raw.trim() ? raw.trim() : ROOM_NAME_DEFAULT;
+  if (name === roomName) return;
+  roomName = name;
+  if (els.roomTitle) els.roomTitle.textContent = name;
+  document.title = name;
+}
 
 const items = []; // 依時間升序
 const seen = new Set(); // item.id
@@ -299,6 +311,7 @@ async function pollLive() {
   const data = await api(`live?after=${liveCursor}`);
   if (data.ok !== true) throw new Error(data.error || "回覆格式不對");
   if (Array.isArray(data.members)) members = data.members;
+  if (typeof data.room === "string") setRoomName(data.room);
   if (data.user && typeof data.user === "object" && typeof data.user.name === "string" && data.user.name) {
     user = { alias: typeof data.user.alias === "string" && data.user.alias ? data.user.alias : user.alias, name: data.user.name };
   }

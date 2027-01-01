@@ -110,9 +110,10 @@ const { default: entry } = await import("../index.js");
 const get = (run, path, query = {}) => run.routeApp.call("GET", path, { query });
 const post = (run, path, body) => run.routeApp.call("POST", path, { body });
 
-// ---------- Run A：三個 member（一個用自動標題、一個自訂 alias） ----------
+// ---------- Run A：三個 member（一個用自動標題、一個自訂 alias）＋自訂房名 ----------
 const runA = makeRun({
   configValues: {
+    roomName: "  午后房  ",
     member1SessionId: S1, member1Name: "阿甲", member1Alias: "a",
     member2SessionId: S2, member2Name: "", member2Alias: "",
     member3SessionId: S3, member3Name: "阿丙", member3Alias: "c",
@@ -125,6 +126,7 @@ assert.deepEqual(runA.tools.map((t) => t.name), ["room_say", "room_at"]);
 assert.equal(JSON.stringify(runA.tools).includes('"enum"'), false, "who 唔再係寫死 enum");
 
 let res = await get(runA, "/live", { after: "0" });
+assert.equal(res.body.room, "午后房", "房名由設定讀（trim 過）");
 assert.equal(res.body.ok, true);
 assert.deepEqual(res.body.members.map((m) => [m.alias, m.name, m.slot, m.configured]), [
   ["a", "阿甲", 1, true],
@@ -228,6 +230,7 @@ assert.equal(toolRes.isError, true);
 const runB = makeRun({});
 await entry.apply(runB.context);
 res = await get(runB, "/live", { after: "0" });
+assert.equal(res.body.room, "房", "冇設定房名 → 「房」");
 assert.deepEqual(res.body.members.map((m) => [m.alias, m.name, m.configured]), [
   ["member1", "未設定", false],
   ["member2", "未設定", false],
@@ -267,6 +270,7 @@ const runD = makeRun({ configValues: { member4SessionId: S4, member4Name: "", me
 await entry.apply(runD.context);
 process.env.GROUP_CHAT_SECOND_DELAY_MS = "0";
 res = await get(runD, "/live", { after: "0" });
+assert.equal(res.body.room, "房", "房名留空 → 「房」");
 assert.deepEqual(res.body.members.map((m) => [m.alias, m.slot, m.configured]), [["solo", 4, true]]);
 res = await post(runD, "/send", { text: "一個人" });
 assert.deepEqual(res.body.results.map((r) => r.alias), ["solo"]);
